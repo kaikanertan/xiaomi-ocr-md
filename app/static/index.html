@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Xiaomi-OCR-0 · 文档智能服务</title>
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">OCR</span>
+    <div>
+      <h1>Autochips 文档智能服务 support by xiaomi-ocr</h1>
+      <p>整页解析 · 字段抽取 · 文档问答 · 本地离线运行</p>
+    </div>
+  </div>
+  <div class="topbar-right">
+    <span id="statusPill" class="pill pill-wait"><i></i><span>检测中</span></span>
+    <a class="ghost-btn" href="#agent">Agent 接入</a>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="panel panel-input">
+    <div class="panel-head">
+      <h2>上传文档</h2>
+      <span class="hint">图片 / PDF · 单文件 ≤ <span id="maxUpload">80</span> MB</span>
+    </div>
+
+    <div id="dropzone" class="dropzone" tabindex="0">
+      <div class="dz-icon">＋</div>
+      <p class="dz-main">拖入文件，或点击选择</p>
+      <p class="dz-sub">JPG / PNG / WEBP / TIFF / PDF，可多选</p>
+      <input id="fileInput" type="file" multiple accept="image/*,.pdf,application/pdf" hidden />
+    </div>
+    <ul id="fileList" class="file-list"></ul>
+
+    <div class="field-block">
+      <label class="field-label">任务类型</label>
+      <div class="segmented" id="taskSwitch">
+        <button data-task="document" class="active">文档解析</button>
+        <button data-task="kie">字段抽取</button>
+        <button data-task="vqa">文档问答</button>
+      </div>
+      <p class="field-tip" id="taskTip">输出 Markdown，表格自动转 HTML，公式保留 LaTeX。</p>
+    </div>
+
+    <div class="field-block" id="fieldsBlock" hidden>
+      <label class="field-label" for="fieldsInput">要抽取的字段</label>
+      <input id="fieldsInput" class="text-input" placeholder="发票号码, 开票日期, 金额, 销售方" />
+      <p class="field-tip">英文或中文逗号分隔；留空则由模型自行判断字段。</p>
+    </div>
+
+    <div class="field-block" id="questionBlock" hidden>
+      <label class="field-label" for="questionInput">问题</label>
+      <input id="questionInput" class="text-input" placeholder="这份合同的总金额是多少？" />
+      <p class="field-tip">适合单页文档，答案要求简短；跨页推理请先整篇解析。</p>
+    </div>
+
+    <details class="advanced">
+      <summary>高级设置</summary>
+      <div class="adv-grid">
+        <label>最大输出 tokens
+          <input id="optTokens" type="number" min="0" max="8192" step="256" placeholder="默认 4096" />
+        </label>
+        <label>PDF 渲染 DPI
+          <input id="optDpi" type="number" min="72" max="300" step="25" placeholder="默认 150" />
+        </label>
+        <label>最多处理页数
+          <input id="optPages" type="number" min="1" max="200" step="1" placeholder="默认 50" />
+        </label>
+      </div>
+      <p class="field-tip">输出被截断时调高 tokens；小字密集扫描件把 DPI 提到 200；CPU 上页数越多越慢。</p>
+    </details>
+
+    <button id="submitBtn" class="primary-btn" disabled>开始解析</button>
+    <div id="progressWrap" class="progress-wrap" hidden>
+      <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
+      <p id="progressText" class="progress-text">排队中…</p>
+    </div>
+  </section>
+
+  <section class="panel panel-result">
+    <div class="panel-head">
+      <h2>解析结果</h2>
+      <div class="toolbar">
+        <button id="copyBtn" class="ghost-btn" disabled>复制</button>
+        <button id="downloadMdBtn" class="ghost-btn" disabled>下载 Markdown</button>
+        <button id="downloadJsonBtn" class="ghost-btn" disabled>下载 JSON</button>
+      </div>
+    </div>
+    <div id="resultMeta" class="result-meta" hidden></div>
+    <div id="warnBox" class="warn-box" hidden></div>
+    <div id="resultBody" class="result-body">
+      <div class="empty-state">
+        <p class="empty-title">还没有结果</p>
+        <p class="empty-sub">左侧上传文件并开始解析，结果会实时出现在这里。</p>
+        <p class="empty-note">表格会渲染成真正的表格；公式保存为 LaTeX，下载 .md 后用 Typora / Obsidian 打开可完整显示。</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<section class="panel panel-wide">
+  <div class="panel-head">
+    <h2>最近的解析记录</h2>
+    <button id="clearHistoryBtn" class="ghost-btn">清空</button>
+  </div>
+  <div id="historyList" class="history-list"><p class="muted">暂无记录</p></div>
+</section>
+
+<section class="panel panel-wide" id="agent">
+  <div class="panel-head">
+    <h2>给 Agent 调用</h2>
+    <span class="hint">REST 与 MCP 均由本服务提供，无需额外部署</span>
+  </div>
+  <div class="agent-grid">
+    <div class="agent-card">
+      <h3>MCP（推荐）</h3>
+      <p>Streamable HTTP 传输，工具：<code>ocr_image</code> / <code>ocr_pdf</code> / <code>kie_image</code> / <code>vqa_image</code> / <code>service_status</code>。</p>
+      <div class="code-row"><code id="mcpUrl">http://127.0.0.1:8787/mcp</code><button class="copy-mini" data-copy="mcpUrl">复制</button></div>
+      <pre class="code-block">claude mcp add xiaomi-ocr --transport http http://&lt;host&gt;:8787/mcp</pre>
+    </div>
+    <div class="agent-card">
+      <h3>REST 同步接口</h3>
+      <p>单文件直接返回内容，适合脚本 / n8n / Dify 的 HTTP 节点。</p>
+      <div class="code-row"><code id="restUrl">http://127.0.0.1:8787/api/ocr</code><button class="copy-mini" data-copy="restUrl">复制</button></div>
+      <pre class="code-block">curl -F "file=@a.pdf" -F "task=document" \
+  http://&lt;host&gt;:8787/api/ocr</pre>
+    </div>
+    <div class="agent-card">
+      <h3>服务信息</h3>
+      <p>健康状态、限额、接口清单，均可在页面直接查看。</p>
+      <div class="code-row"><code id="infoUrl">http://127.0.0.1:8787/api/info</code><button class="copy-mini" data-copy="infoUrl">复制</button></div>
+      <pre class="code-block">curl http://&lt;host&gt;:8787/api/health</pre>
+    </div>
+  </div>
+</section>
+
+<footer class="footer">
+  <span>Xiaomi-OCR-0 · Apache-2.0 权重 · 推理与数据均在本机，不出内网</span>
+  <a href="/api/docs" target="_blank" rel="noopener">API 文档</a>
+</footer>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

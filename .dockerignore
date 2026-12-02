@@ -1,0 +1,10 @@
+tests/
+docs/
+models/
+src_official/
+scripts/
+*.tar.gz
+.env
+.git/
+__pycache__/
+**/__pycache__/

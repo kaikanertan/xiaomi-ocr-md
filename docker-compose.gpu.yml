@@ -1,0 +1,53 @@
+name: xiaomi-ocr
+
+# GPU 变体 —— 目标：RTX 4090 24G（Ada，sm_89）
+# 前置：宿主机已装 NVIDIA 驱动（>= 550）与 nvidia-container-toolkit，
+#       并已 `sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker`
+# 启动：cp .env.example .env && docker compose -f docker-compose.gpu.yml --env-file .env up -d
+
+services:
+  xiaomi-ocr:
+    image: xiaomi-ocr:${TAG:-1.0.0-cuda}
+    container_name: xiaomi-ocr
+    ports:
+      - "${PORT:-8787}:8787"
+    environment:
+      # 推理与并发（4090 上推理不再是瓶颈，可按业务流量调大）
+      OCR_SLOTS: "${OCR_SLOTS:-4}"
+      OCR_CONCURRENCY: "${OCR_CONCURRENCY:-4}"
+      OCR_JOB_WORKERS: "${OCR_JOB_WORKERS:-4}"
+      OCR_CONTEXT: "${OCR_CONTEXT:-16384}"
+      # GPU：全部层卸载到显存 + 开 FlashAttention
+      # （llama.cpp 的 -fa 对视觉模型同样生效，mmproj 投影也走 CUDA）
+      OCR_LLAMA_EXTRA_ARGS: "${OCR_LLAMA_EXTRA_ARGS:---jinja -ngl 99 -fa on}"
+      # 图像与输出
+      OCR_MAX_IMAGE_EDGE: "${OCR_MAX_IMAGE_EDGE:-2048}"
+      OCR_MAX_TOKENS: "${OCR_MAX_TOKENS:-4096}"
+      OCR_MAX_TOKENS_LIMIT: "${OCR_MAX_TOKENS_LIMIT:-8192}"
+      OCR_PDF_DPI: "${OCR_PDF_DPI:-150}"
+      OCR_PDF_MAX_PAGES: "${OCR_PDF_MAX_PAGES:-50}"
+      OCR_MAX_UPLOAD_MB: "${OCR_MAX_UPLOAD_MB:-80}"
+      OCR_QUEUE_LIMIT: "${OCR_QUEUE_LIMIT:-20}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      - "${MODELS_DIR:-./models}:/models:ro"
+      - ocr-data:/data
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "${CPUS:-8}"
+          memory: "${MEMORY:-16g}"
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+volumes:
+  ocr-data:

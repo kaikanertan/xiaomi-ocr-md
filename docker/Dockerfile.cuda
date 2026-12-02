@@ -1,0 +1,108 @@
+# syntax=docker/dockerfile:1.6
+# GPU 变体 —— 目标硬件：NVIDIA RTX 4090 24G（Ada Lovelace，计算能力 8.9）
+# 构建：TAG=1.0.0-cuda DOCKERFILE=docker/Dockerfile.cuda scripts/build.sh
+# 其它架构：CUDA_ARCH=75（Turing，如 2080 Ti）/ 80 86（Ampere）/ 89（Ada）/
+#           90（Hopper）/ 100 120（Blackwell）；多个架构用分号，如 "75;89"
+ARG LLAMA_CPP_REF=d89651a7b205c03c4a0b13cd0646d400dc929f79
+# CUDA 13.0：驱动要求 >= 580；老驱动机器可改为 12.4.1（驱动 >= 550）
+ARG CUDA_VERSION=13.0.0
+
+# ------------------------------------------------------------------ 构建 llama.cpp（CUDA 后端）
+FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu22.04 AS llama-builder
+ARG LLAMA_CPP_REF
+ARG CUDA_ARCH=89
+# AVX512 / AMX 是编译期开关（这版 ggml 用 #if defined 判断，非运行时分发）：
+# 开了就要求目标 CPU 支持，否则 SIGILL。默认 OFF 保持可迁移；
+# 目标机是 Sapphire Rapids / Granite Rapids 等新平台时可 =ON 拿额外性能。
+ARG AVX512=OFF
+ARG AMX=OFF
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git ca-certificates build-essential cmake \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src/llama.cpp
+RUN git clone --filter=blob:none https://github.com/ggml-org/llama.cpp.git . \
+    && git checkout "${LLAMA_CPP_REF}"
+
+# CUDA_ARCH 只编目标架构的 cubin（4090 = sm_89），不为全代际编 fatbin。
+# GGML_NATIVE=OFF + 显式 AVX/AVX2/FMA/F16C：CPU 侧基线钉在 x86-64-v3（约 2013 年后
+# 的 CPU 都支持），既可迁移又比纯 SSE 快。
+# GGML_CUDA_FA=ON 编译 FlashAttention CUDA 内核；GGML_CUDA_FA_QUANTS 显式钉住
+# 量化组合（与上游默认一致，防 ref 漂移后默认值变化）。
+# 构建限流：-j16 -- -l10（最大 16 个编译单元，系统负载 ≥ 10 时不再起新任务），
+# 编译机不卡顿的关键；nice -n19 让编译随时让路给交互进程。
+# 多余的 nvcc/cicc 子进程在 cgroup 里的份额由 build.sh 的 --cpu-quota 二次限住。
+RUN cmake -B build -DCMAKE_BUILD_TYPE=Release \
+        -DGGML_NATIVE=OFF \
+        -DGGML_AVX=ON \
+        -DGGML_AVX2=ON \
+        -DGGML_FMA=ON \
+        -DGGML_F16C=ON \
+        -DGGML_AVX512=${AVX512} \
+        -DGGML_AVX512_VBMI=${AVX512} \
+        -DGGML_AVX512_VNNI=${AVX512} \
+        -DGGML_AVX512_BF16=${AVX512} \
+        -DGGML_AMX_TILE=${AMX} \
+        -DGGML_AMX_INT8=${AMX} \
+        -DGGML_CUDA=ON \
+        -DGGML_CUDA_FA=ON \
+        -DGGML_CUDA_FA_QUANTS="q8_0-q8_0;q4_0-q4_0;f16-f16;bf16-bf16" \
+        -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCH}" \
+        -DCUDACXX=/usr/local/cuda/bin/nvcc \
+        -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined \
+        -DLLAMA_CURL=OFF \
+        -DLLAMA_BUILD_TESTS=OFF \
+        -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_BUILD_SERVER=ON \
+        -DBUILD_SHARED_LIBS=ON \
+    && nice -n 19 cmake --build build --config Release --target llama-server -j16 -- -l10
+
+RUN mkdir -p /out/bin /out/lib \
+    && cp build/bin/llama-server /out/bin/ \
+    && (cp -P build/bin/*.so* /out/lib/ 2>/dev/null || true)
+
+# ------------------------------------------------------------------ 运行镜像
+# runtime 基础镜像自带 cudart / cublas；显卡驱动由宿主机 nvidia-container-toolkit
+# 在启动时注入，镜像内不打包驱动。
+FROM nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu22.04
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3 python3-pip libgomp1 libstdc++6 ca-certificates curl tini \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY docker/requirements.txt /tmp/requirements.txt
+RUN pip3 install --no-cache-dir -r /tmp/requirements.txt
+
+WORKDIR /app
+COPY app /app/app
+COPY vendor /app/vendor
+COPY THIRD_PARTY_NOTICES.md /app/THIRD_PARTY_NOTICES.md
+COPY docker/entrypoint.sh /usr/local/bin/entrypoint
+RUN chmod +x /usr/local/bin/entrypoint
+
+COPY --from=llama-builder /out/bin/llama-server /opt/llama/bin/llama-server
+COPY --from=llama-builder /out/lib/ /opt/llama/lib/
+
+# 模型不打包进镜像（同 CPU 版）：部署时挂载宿主机 models 目录到 /models。
+# LD_LIBRARY_PATH 额外带 /usr/local/cuda/lib64，让 libggml-cuda 能找到 cudart。
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    LD_LIBRARY_PATH=/opt/llama/lib:/usr/local/cuda/lib64 \
+    OCR_MODEL_DIR=/models \
+    OCR_DATA_DIR=/data \
+    OCR_BACKEND_URL=http://127.0.0.1:8080/v1 \
+    OCR_MODEL_NAME=xiaomi-ocr-0 \
+    OCR_MAX_IMAGE_EDGE=2048 \
+    OCR_CONCURRENCY=2 \
+    OCR_JOB_WORKERS=2
+
+VOLUME ["/data"]
+EXPOSE 8787
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=150s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8787/api/health > /dev/null || exit 1
+
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint"]

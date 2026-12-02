@@ -1,0 +1,45 @@
+name: xiaomi-ocr
+
+services:
+  xiaomi-ocr:
+    image: xiaomi-ocr:${TAG:-1.0.0}
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        LLAMA_CPP_REF: ${LLAMA_CPP_REF:-d89651a7b205c03c4a0b13cd0646d400dc929f79}
+    container_name: xiaomi-ocr
+    ports:
+      - "${PORT:-8787}:8787"
+    environment:
+      # 推理与并发（纯 CPU 场景，默认按 4 核以内调优）
+      OCR_SLOTS: "${OCR_SLOTS:-2}"
+      OCR_CONCURRENCY: "${OCR_CONCURRENCY:-2}"
+      OCR_JOB_WORKERS: "${OCR_JOB_WORKERS:-2}"
+      OCR_CONTEXT: "${OCR_CONTEXT:-16384}"
+      # 图像与输出
+      OCR_MAX_IMAGE_EDGE: "${OCR_MAX_IMAGE_EDGE:-2048}"
+      OCR_MAX_TOKENS: "${OCR_MAX_TOKENS:-4096}"
+      OCR_MAX_TOKENS_LIMIT: "${OCR_MAX_TOKENS_LIMIT:-8192}"
+      OCR_PDF_DPI: "${OCR_PDF_DPI:-150}"
+      OCR_PDF_MAX_PAGES: "${OCR_PDF_MAX_PAGES:-50}"
+      OCR_MAX_UPLOAD_MB: "${OCR_MAX_UPLOAD_MB:-80}"
+      OCR_QUEUE_LIMIT: "${OCR_QUEUE_LIMIT:-20}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      - "${MODELS_DIR:-./models}:/models:ro"
+      - ocr-data:/data
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "${CPUS:-4}"
+          memory: "${MEMORY:-6g}"
+
+volumes:
+  ocr-data:

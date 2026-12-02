@@ -1,0 +1,32 @@
+# 构建与交付产物
+dist/
+*.tar.gz
+
+# 模型权重（体积大，独立分发，不入库）
+models/*.gguf
+
+# 运行时数据
+data/
+*.db
+*.sqlite*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# 环境与本地配置
+.env
+.env.local
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# 日志
+*.log
